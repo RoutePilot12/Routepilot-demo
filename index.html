@@ -41,7 +41,7 @@ body{background:var(--bg);color:var(--ink)}.top{background:#101820;border-bottom
 const trucks=[{id:'18',status:'Available',driver:'Driver 10018',route:'North Residential',done:14,total:20},{id:'21',status:'Available',driver:'Driver 10021',route:'East Residential',done:8,total:20},{id:'24',status:'Available',driver:'Driver 10024',route:'West Residential',done:17,total:20},{id:'27',status:'Maintenance',driver:'Unassigned',route:'No active route',done:0,total:20},{id:'31',status:'Out of Service',driver:'Unassigned',route:'No active route',done:0,total:20}];
 const reasons=['Not out','Blocked / inaccessible','Contaminated / prohibited items','Wrong container','Container empty','Container damaged','Overweight container','Customer request / no service','Other service issue'];
 const stops=Array.from({length:20},(_,i)=>({id:i+1,address:`${100+i*7} Demo ${['Street','Avenue','Road','Lane'][i%4]}`,status:'Pending',reason:''}));
-let state={role:'',tab:'',driver:'10024',truck:'24',collection:'Trash',route:'West Residential',selected:0,stops,events:[],serviceHistory:[],pickupRequests:[],maintenanceLog:[],shiftStart:null,routeStart:null,routeComplete:null,activeActivity:null,activityStart:null,issueLog:[],selectedFleetTruck:'18'};
+let state={role:'',tab:'',driver:'10024',truck:'24',collection:'Trash',route:'West Residential',selected:0,serviceActionBusy:false,stops,events:[],serviceHistory:[],pickupRequests:[],maintenanceLog:[],shiftStart:null,routeStart:null,routeComplete:null,activeActivity:null,activityStart:null,issueLog:[],selectedFleetTruck:'18'};
 let driverMap=null,fleetMap=null;
 const tabs={driver:[['assignment','Truck & Collection'],['route','My Route'],['time','Route Activity'],['issue','Report Issue']],dispatch:[['fleet','Fleet Map'],['pickup','Pickup Requests'],['exceptions','Service Exceptions']],maintenance:[['trucks','Truck Availability'],['log','Maintenance History']],operations:[['reports','Operations Reports'],['history','Service History'],['time','Time & Downtime']]};
 function enter(role){if(role==='driver'){document.getElementById('home').classList.add('hidden');document.getElementById('driverLogin').classList.remove('hidden');document.getElementById('app').classList.add('hidden');document.getElementById('bottomnav').classList.add('hidden');return}state.role=role;state.tab=tabs[role][0][0];document.getElementById('home').classList.add('hidden');document.getElementById('driverLogin').classList.add('hidden');document.getElementById('app').classList.remove('hidden');document.getElementById('bottomnav').classList.remove('hidden');const names={driver:['Driver Workspace','Your assigned collection route'],dispatch:['Dispatch & Supervisor','Fleet visibility and dispatch decisions'],maintenance:['Maintenance Workspace','Truck condition and availability'],operations:['Operations Overview','Service activity and operating performance']};document.getElementById('roleLabel').textContent=names[role][0];document.getElementById('pageTitle').textContent=names[role][0];document.getElementById('pageSub').textContent=names[role][1];renderTabs();render()}
@@ -72,7 +72,10 @@ function showReasons(){
 }
 function serviceStop(status,reasonIndex){
   if(!state.routeStart||state.routeComplete){toast('Start an active route before recording service');return;}
-  const stop=state.stops[state.selected];
+  // Prevent a second rapid tap from being applied to the newly selected stop.
+  if(state.serviceActionBusy){return;}
+  const currentIndex=state.selected;
+  const stop=state.stops[currentIndex];
   if(!stop){toast('Select a stop first');return;}
   if(status!=='Serviced'&&status!=='Not Serviced'){toast('Invalid service result');return;}
   let reason='';
@@ -80,6 +83,7 @@ function serviceStop(status,reasonIndex){
     if(!Number.isInteger(reasonIndex)||!reasons[reasonIndex]){toast('Select a reason for the unsuccessful pickup');return;}
     reason=reasons[reasonIndex];
   }
+  state.serviceActionBusy=true;
   const stamp=new Date().toLocaleString();
   const record={stop:stop.id,address:stop.address,status,reason,truck:state.truck,driver:state.driver,route:state.route,collection:state.collection,time:stamp};
   state.serviceHistory.unshift(record);
@@ -90,29 +94,25 @@ function serviceStop(status,reasonIndex){
   const truck=trucks.find(t=>t.id===state.truck);
   if(truck){truck.done=state.stops.filter(x=>x.status!=='Pending').length;truck.total=state.stops.length;truck.driver='Driver '+state.driver;truck.route=state.route;truck.collection=state.collection;truck.routeActive=true;}
 
-  // Automatically advance to the next unprocessed stop in route order.
-  // Search forward first, then wrap to the beginning for any skipped stops.
-  const currentIndex=state.selected;
-  let nextIndex=-1;
-  for(let i=currentIndex+1;i<state.stops.length;i++){
-    if(state.stops[i].status==='Pending'){nextIndex=i;break;}
-  }
-  if(nextIndex===-1){
-    for(let i=0;i<currentIndex;i++){
-      if(state.stops[i].status==='Pending'){nextIndex=i;break;}
-    }
-  }
-  const allProcessed=nextIndex===-1;
-  if(!allProcessed)state.selected=nextIndex;
-  toast(allProcessed?'All route stops have been processed':(status==='Serviced'?'Stop serviced':'Stop not serviced')+' · Next stop '+(nextIndex+1));
+  // Strict sequential movement: advance exactly one position, never search or wrap.
+  const nextIndex=currentIndex+1;
+  const hasNext=nextIndex<state.stops.length;
+  if(hasNext)state.selected=nextIndex;
+  const message=status==='Serviced'?'Stop serviced':'Stop not serviced';
+  toast(hasNext?message+' · Next stop '+(nextIndex+1):message+' · Final stop processed');
   render();
-  if(!allProcessed){
-    requestAnimationFrame(()=>{
-      const active=document.querySelector('.stopbtn.active');
-      if(active)active.scrollIntoView({behavior:'smooth',block:'nearest',inline:'center'});
-      if(driverMap){const coords=driverStopCoords();if(coords[nextIndex])driverMap.panTo(coords[nextIndex],{animate:true,duration:.35});}
-    });
-  }
+
+  // Keep the stop strip stable and move only to the immediately following stop.
+  requestAnimationFrame(()=>{
+    const active=document.querySelector('.stopbtn.active');
+    if(active)active.scrollIntoView({behavior:'auto',block:'nearest',inline:'nearest'});
+    if(driverMap&&hasNext){
+      const coords=driverStopCoords();
+      if(coords[nextIndex])driverMap.setView(coords[nextIndex],driverMap.getZoom(),{animate:false});
+    }
+  });
+  // Release the tap guard after the UI has settled.
+  setTimeout(()=>{state.serviceActionBusy=false;},500);
 }
 function serviceHistory(){return `<div class="panel"><h2>Service history</h2><p class="small">Every service attempt is retained in this demo session, including a later successful return visit.</p>${state.serviceHistory.length?`<div class="records">${state.serviceHistory.map(r=>`<div class="record"><div class="row"><b>Stop ${r.stop} · ${r.address}</b><span class="pill ${r.status==='Serviced'?'green':'red'}">${r.status}</span></div><p class="small">${r.reason||'Completed'} · Truck ${r.truck} · Driver ${r.driver}<br>${r.time}</p></div>`).join('')}</div>`:'<div class="empty">No service attempts recorded yet.</div>'}</div>`}
 function timeView(){let running=state.activeActivity;let routeStatus=state.routeComplete?'Route complete':state.routeStart?'Route in progress':'Not started';const activities=[['Lunch','🥪'],['Break','☕'],['Landfill transfer','♻️'],['Mechanical downtime','🔧'],['Traffic / road closure','🚧'],['Facility / dispatch delay','⏳'],['Weather delay','🌧️'],['Other operational delay','📝']];return `<div class="panel"><div class="row"><h2>Route activity</h2><span class="pill ${state.routeComplete?'green':state.routeStart?'amber':''}">${routeStatus}</span></div><p class="small">Use these controls to record breaks, transfers, and delays. Each punch records a start and end time. Drivers do not clock in or out.</p><div class="metrics"><div class="metric"><span>Route started</span><strong style="font-size:15px">${state.routeStart||'—'}</strong></div><div class="metric"><span>Route completed</span><strong style="font-size:15px">${state.routeComplete||'—'}</strong></div></div></div><div class="panel"><h2>Activity punches</h2><p class="small">Start an activity when it begins. Tap the same activity again when it ends. Only one activity can run at a time.</p><div class="grid">${activities.map(([n,e])=>`<button class="role ${running===n?'selected':''}" onclick="activity('${n}')" ${!state.routeStart||state.routeComplete?'disabled':''}><div class="emoji">${e}</div><strong>${n}</strong><span class="small">${running===n?'● ACTIVE — tap to end':'Tap to start'}</span></button>`).join('')}</div>${running?`<div class="notice">Currently recording: <b>${running}</b> since ${state.activityStart}. Tap its button above to end the punch.</div>`:!state.routeStart?'<div class="notice">Start your route before recording an activity.</div>':state.routeComplete?'<div class="notice">This route is complete. Activity punches are closed.</div>':'<div class="notice">No activity currently running.</div>'}</div><div class="panel"><h2>Activity log</h2>${state.events.length?`<div class="records">${state.events.map(e=>`<div class="record"><div class="row"><b>${e.name}</b><span class="pill ${e.end?'green':'amber'}">${e.end?'Ended':'In progress'}</span></div><p class="small">Started: ${e.start}<br>Ended: ${e.end||'Not ended'} ${e.duration?`· ${e.duration}`:''}</p></div>`).join('')}</div>`:'<div class="empty">No route activities recorded yet.</div>'}</div>`}
